@@ -1,0 +1,276 @@
+
+<style>
+  body { margin: 0; padding: 0; }
+  .ctrl { display:flex; align-items:center; gap:14px; padding:10px 16px 4px; flex-wrap:wrap; font-size:13px; color:var(--color-text-secondary); }
+  .ctrl label { display:flex; align-items:center; gap:6px; }
+  input[type=range] { width:110px; accent-color: var(--color-text-info); }
+  .lbl { min-width:40px; font-size:12px; color:var(--color-text-primary); }
+  .legend { display:flex; gap:18px; padding:4px 16px 8px; font-size:12px; color:var(--color-text-secondary); align-items:center; flex-wrap:wrap; }
+  .leg-item { display:flex; align-items:center; gap:5px; }
+  .leg-swatch { width:22px; height:3px; border-radius:2px; }
+</style>
+
+<div class="ctrl">
+  <label>Circolazione Γ / (4πRU)
+    <input type="range" id="gSlider" min="0" max="120" value="50">
+    <span class="lbl" id="gVal">0.50</span>
+  </label>
+  <label>
+    <input type="checkbox" id="showPressure"> Mappa pressione
+  </label>
+  <label>
+    <input type="checkbox" id="showStag" checked> Punti di ristagno
+  </label>
+</div>
+
+<canvas id="c" style="display:block;width:100%;border-radius:8px;"></canvas>
+
+<div class="legend">
+  <div class="leg-item"><div class="leg-swatch" style="background:#4A9EE8"></div> Linee di corrente</div>
+  <div class="leg-item"><div class="leg-swatch" style="height:10px;width:10px;border-radius:50%;background:#F59E0B;margin-right:-2px"></div> Punto di ristagno</div>
+  <div class="leg-item"><div class="leg-swatch" style="background:linear-gradient(90deg,#2563EB,#e5e7eb,#DC2626);height:8px;border-radius:3px;width:50px"></div> Pressione bassa → alta</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let gamma_norm = 0.50;
+let showPressure = false;
+let showStag = true;
+
+const W = 680, H = 400;
+canvas.width = W; canvas.height = H;
+const cx = W/2, cy = H/2;
+const R = 52;
+const Uinf = 1.0;
+
+document.getElementById('gSlider').oninput = function() {
+  gamma_norm = this.value / 100;
+  document.getElementById('gVal').textContent = gamma_norm.toFixed(2);
+  render();
+};
+document.getElementById('showPressure').onchange = function() { showPressure = this.checked; render(); };
+document.getElementById('showStag').onchange = function() { showStag = this.checked; render(); };
+
+function psi(x, y) {
+  const dx = x - cx, dy = y - cy;
+  const r = Math.sqrt(dx*dx + dy*dy);
+  if(r < R) return NaN;
+  const theta = Math.atan2(dy, dx);
+  const Gamma = gamma_norm * 4 * Math.PI * R * Uinf;
+  const stream = Uinf * (r - R*R/r) * Math.sin(theta);
+  const vortex = -(Gamma/(2*Math.PI)) * Math.log(r/R);
+  return stream + vortex;
+}
+
+function velocity(x, y) {
+  const dx = x - cx, dy = y - cy;
+  const r = Math.sqrt(dx*dx + dy*dy);
+  if(r <= R + 1) return [0,0];
+  const theta = Math.atan2(dy, dx);
+  const Gamma = gamma_norm * 4 * Math.PI * R * Uinf;
+  const vr = Uinf * (1 - R*R/(r*r)) * Math.cos(theta);
+  const vt = -Uinf * (1 + R*R/(r*r)) * Math.sin(theta) - Gamma/(2*Math.PI*r);
+  const vx = vr*Math.cos(theta) - vt*Math.sin(theta);
+  const vy = vr*Math.sin(theta) + vt*Math.cos(theta);
+  return [vx, vy];
+}
+
+function pressure(x, y) {
+  const [vx, vy] = velocity(x, y);
+  const v2 = vx*vx + vy*vy;
+  return 0.5*(1 - v2);
+}
+
+function pressureColor(p, alpha) {
+  const t = Math.max(0, Math.min(1, (p + 1.5) / 3.0));
+  let r, g, b;
+  if(t < 0.5) {
+    const s = t*2;
+    r = Math.round(37 + s*(229-37));
+    g = Math.round(99 + s*(231-99));
+    b = Math.round(235 + s*(235-235));
+  } else {
+    const s = (t-0.5)*2;
+    r = Math.round(229 + s*(220-229));
+    g = Math.round(231 + s*(38-231));
+    b = Math.round(235 + s*(38-235));
+  }
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function render() {
+  const isDark = window.matchMedia('(prefers-color-scheme:dark)').matches;
+  const bg = isDark ? '#1a1a1a' : '#f8f8f6';
+  const fg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+  const cylFill = isDark ? '#2d2d2b' : '#e8e6e0';
+  const cylStroke = isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.25)';
+  const streamColor = isDark ? 'rgba(80,160,232,0.55)' : 'rgba(37,100,200,0.45)';
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Pressure map
+  if(showPressure) {
+    const step = 5;
+    for(let px = 0; px < W; px += step) {
+      for(let py = 0; py < H; py += step) {
+        const dx = px - cx, dy = py - cy;
+        if(Math.sqrt(dx*dx+dy*dy) < R) continue;
+        const p = pressure(px, py);
+        ctx.fillStyle = pressureColor(p, 0.55);
+        ctx.fillRect(px, py, step, step);
+      }
+    }
+  }
+
+  // Grid lines
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = 0.5;
+  for(let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for(let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+  // Streamlines
+  const Gamma = gamma_norm * 4 * Math.PI * R * Uinf;
+  const nLines = 22;
+  const psiMin = -1.8, psiMax = 1.8;
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = streamColor;
+
+  for(let i = 0; i <= nLines; i++) {
+    const psiTarget = psiMin + (psiMax - psiMin) * i / nLines;
+    // trace a streamline by following velocity field
+    const startX = 10;
+    const steps = 2500;
+    const dt = 0.6;
+    let x = startX;
+    let y = cy + (psiTarget / Uinf) * 80;
+
+    ctx.beginPath();
+    let started = false;
+    for(let s = 0; s < steps; s++) {
+      const [vx, vy] = velocity(x, y);
+      const spd = Math.sqrt(vx*vx + vy*vy) + 0.001;
+      const nx = x + (vx/spd)*dt;
+      const ny = y + (vy/spd)*dt;
+      if(nx < 0 || nx > W || ny < 0 || ny > H) break;
+      const dx = nx - cx, dy2 = ny - cy;
+      if(Math.sqrt(dx*dx+dy2*dy2) < R+1) break;
+      if(!started) { ctx.moveTo(x, y); started=true; } else { ctx.lineTo(nx, ny); }
+      x = nx; y = ny;
+    }
+    if(started) ctx.stroke();
+  }
+
+  // Cylinder rotation arrow
+  const cylDir = Gamma > 0 ? 1 : -1;
+  if(Math.abs(Gamma) > 0.01) {
+    ctx.save();
+    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([3,3]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, R*0.55, -Math.PI*0.1, Math.PI*1.6*cylDir, cylDir < 0);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Cylinder
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, 2*Math.PI);
+  ctx.fillStyle = cylFill;
+  ctx.fill();
+  ctx.strokeStyle = cylStroke;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Ω label inside cylinder
+  ctx.font = `bold 13px sans-serif`;
+  ctx.fillStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.4)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Ω', cx, cy);
+
+  // Stagnation points
+  if(showStag) {
+    const sinTheta = -Math.min(1, Math.max(-1, gamma_norm));
+    const thetaS1 = Math.asin(sinTheta);
+    const thetaS2 = Math.PI - thetaS1;
+    const pts = gamma_norm >= 1.0
+      ? [[cx, cy + R]]
+      : [[cx + R*Math.cos(thetaS1), cy + R*Math.sin(thetaS1)],
+         [cx + R*Math.cos(thetaS2), cy + R*Math.sin(thetaS2)]];
+
+    ctx.shadowColor = '#F59E0B';
+    ctx.shadowBlur = 10;
+    for(const [sx, sy] of pts) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, 2*Math.PI);
+      ctx.fillStyle = '#F59E0B';
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    if(gamma_norm < 1.0) {
+      ctx.font = '11px sans-serif';
+      ctx.fillStyle = isDark ? 'rgba(245,158,11,0.85)' : '#B45309';
+      ctx.textAlign = 'center';
+      for(const [sx, sy] of pts) {
+        const ang = Math.atan2(sy-cy, sx-cx);
+        ctx.fillText('S', sx + 12*Math.cos(ang), sy + 12*Math.sin(ang));
+      }
+    }
+  }
+
+  // Force arrow (lift)
+  const L = gamma_norm * 4; // scaled display
+  const liftY = cy - 38 - L * 18;
+  if(Math.abs(gamma_norm) > 0.05) {
+    ctx.save();
+    ctx.strokeStyle = '#22C55E';
+    ctx.fillStyle = '#22C55E';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + R + 28, cy);
+    ctx.lineTo(cx + R + 28, liftY + 8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx + R + 28, liftY);
+    ctx.lineTo(cx + R + 22, liftY + 10);
+    ctx.lineTo(cx + R + 34, liftY + 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = isDark ? '#4ADE80' : '#16A34A';
+    ctx.textAlign = 'left';
+    ctx.fillText(`L = ρ U Γ`, cx + R + 38, liftY + 4);
+    ctx.restore();
+  }
+
+  // Free stream arrow
+  ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.3)';
+  ctx.fillStyle = isDark ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.3)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(28, 30); ctx.lineTo(88, 30); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(88,30); ctx.lineTo(80,25); ctx.lineTo(80,35); ctx.closePath(); ctx.fill();
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.45)';
+  ctx.fillText('U∞', 55, 36);
+
+  // Low / High pressure labels (when pressure shown)
+  if(showPressure) {
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = isDark ? 'rgba(96,165,250,0.9)' : '#1D4ED8';
+    ctx.fillText('p bassa', cx, cy - R - 18);
+    ctx.fillStyle = isDark ? 'rgba(252,165,165,0.9)' : '#B91C1C';
+    ctx.fillText('p alta', cx, cy + R + 18);
+  }
+}
+
+render();
+window.matchMedia('(prefers-color-scheme:dark)').addEventListener('change', render);
+</script>
